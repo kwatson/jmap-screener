@@ -183,6 +183,7 @@ All settings have defaults. Only `jmap.url` and `jmap.token` are required.
 | `monitor.junk_mailbox` | `SCREENER_MONITOR_JUNK_MAILBOX` | `Junk Mail` | Mailbox name for spam |
 | `monitor.spam_score_threshold` | `SCREENER_MONITOR_SPAM_SCORE_THRESHOLD` | `5` | Spam score at or above which unknown senders route to Junk |
 | `monitor.excluded_senders` | — | `["mailer-daemon@", "postmaster@"]` | Senders to never learn routes for |
+| `monitor.include_managed` | `SCREENER_MONITOR_INCLUDE_MANAGED` | `auto` | `auto` includes Stalwart's `managed` script when present; `off` never does |
 | `rescue.enabled` | — | `false` | Proactively rescue known senders from Junk |
 | `rescue.batch_size` | — | `100` | Emails per rescue query page |
 | `health.port` | — | `8080` | Health check HTTP port |
@@ -248,6 +249,28 @@ fileinto "Screener";
 - Nested mailboxes are supported. The daemon resolves JMAP mailbox IDs to display
   paths and generates matching Sieve `fileinto` paths such as `Receipts.2026`.
 - You can inspect it at any time via Stalwart's Sieve settings for your account.
+
+### Stalwart `managed` script
+
+Stalwart 1.2 compiles a user's mail rules (Outlook rules), blocked/safe sender lists
+and vacation reply into a read-only script named `managed`, and activates it whenever
+those settings change, which would silently deactivate `screener`. With
+`monitor.include_managed = "auto"` (the default), the daemon adds
+`include "managed";` to the top of `screener` when the server supports the Sieve
+`include` extension and a `managed` script exists, so both keep running. It is
+dropped again if `managed` disappears, and set `"off"` to never include it. If the
+server rejects the include, the daemon uploads without it and does not retry until
+restart.
+
+Because the include sits at the top, your mail rules, blocked senders and vacation
+reply run before screening. The daemon also re-uploads `screener` if it is missing
+or inactive.
+
+- Tick "stop processing more rules" on rules that move mail. Without it, a matching
+  message is filed by the rule and then again by the screener, leaving two copies.
+  The daemon logs a warning naming any such rule.
+- Blocked senders and the Junk button can file a known sender's mail into Junk.
+  Enable `rescue.enabled = true` so the daemon moves those messages back.
 
 ## Architecture
 

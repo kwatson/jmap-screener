@@ -270,7 +270,12 @@ func TestMailboxMetadataRefreshUpdatesSieveWithoutEmailChanges(t *testing.T) {
 					changes++
 					writeMonitorJMAP(w, method, map[string]interface{}{"newState": "next"})
 				case "SieveScript/get":
-					writeMonitorJMAP(w, method, map[string]interface{}{"list": []interface{}{}})
+					list := []interface{}{}
+					if scenario == "counters" {
+						// healthy account: screener already active, so no self-heal upload
+						list = append(list, map[string]interface{}{"id": "script", "name": "screener", "isActive": true})
+					}
+					writeMonitorJMAP(w, method, map[string]interface{}{"list": list})
 				case "SieveScript/set":
 					writeMonitorJMAP(w, method, map[string]interface{}{"created": map[string]interface{}{"script": map[string]string{"id": "script"}}})
 				default:

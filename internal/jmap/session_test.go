@@ -5,6 +5,7 @@ package jmap
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -369,5 +370,53 @@ func TestResolveUploadURL(t *testing.T) {
 				t.Errorf("ResolveUploadURL() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSessionSieveExtensions(t *testing.T) {
+	acct := `{"accounts":{"a1":{"accountCapabilities":{"urn:ietf:params:jmap:sieve":{"sieveExtensions":["fileinto","include"]}}}}}`
+	var s Session
+	if err := json.Unmarshal([]byte(acct), &s); err != nil {
+		t.Fatal(err)
+	}
+	exts, ok := s.SieveExtensions("a1")
+	if !ok || len(exts) != 2 {
+		t.Fatalf("account-level: %v %v", exts, ok)
+	}
+	if _, ok := s.SieveExtensions("other"); ok {
+		t.Fatal("unexpected extensions for unknown account")
+	}
+
+	var s2 Session
+	_ = json.Unmarshal([]byte(`{"capabilities":{"urn:ietf:params:jmap:sieve":{"sieveExtensions":["include"]}}}`), &s2)
+	if exts, ok := s2.SieveExtensions("a1"); !ok || exts[0] != "include" {
+		t.Fatalf("session-level fallback: %v %v", exts, ok)
+	}
+
+	c := NewClient("https://x", "t", "a1")
+	if c.SupportsSieveExtension("include") {
+		t.Fatal("unknown should be unsupported")
+	}
+	c.SetSieveExtensions([]string{"fileinto", "Include"})
+	if !c.SupportsSieveExtension("include") || c.SupportsSieveExtension("vacation") {
+		t.Fatal("SupportsSieveExtension wrong")
+	}
+}
+
+func TestClientDownloadBlob(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL+"/jmap", "t", "a1")
+	b, err := c.DownloadBlob("b1", "managed.sieve")
+	if err != nil || string(b) != "hello" || gotPath != "/jmap/download/a1/b1/managed.sieve" {
+		t.Fatalf("fallback: %q %v %s", b, err, gotPath)
+	}
+	c.SetDownloadURLTemplate(srv.URL + "/dl/{accountId}/{blobId}/{name}")
+	if _, err := c.DownloadBlob("b2", "n"); err != nil || gotPath != "/dl/a1/b2/n" {
+		t.Fatalf("template: %v %s", err, gotPath)
 	}
 }

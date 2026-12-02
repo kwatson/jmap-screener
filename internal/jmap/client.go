@@ -30,6 +30,27 @@ type Client struct {
 	uploadURLTemplate      string
 	uploadURLTemplateErr   error
 	advertisedHostOverride string
+	downloadURLTemplate    string
+	sieveExtensions        map[string]bool
+}
+
+// SetSieveExtensions records the Sieve extensions the server advertises.
+func (c *Client) SetSieveExtensions(exts []string) {
+	c.sieveExtensions = make(map[string]bool, len(exts))
+	for _, e := range exts {
+		c.sieveExtensions[strings.ToLower(e)] = true
+	}
+}
+
+// SupportsSieveExtension reports whether the server advertised the given Sieve extension.
+// It is false when the capability was never discovered.
+func (c *Client) SupportsSieveExtension(name string) bool {
+	return c.sieveExtensions[strings.ToLower(name)]
+}
+
+// SetDownloadURLTemplate configures the session downloadUrl template.
+func (c *Client) SetDownloadURLTemplate(template string) {
+	c.downloadURLTemplate = template
 }
 
 func (c *Client) SetAdvertisedHostOverride(host string) error {
@@ -404,6 +425,56 @@ func (c *Client) uploadSieveScript(contents string) (string, error) {
 		return "", fmt.Errorf("sieve upload response missing blobId")
 	}
 	return uploadResp.BlobID, nil
+}
+
+// DownloadBlob fetches the raw bytes of a blob (capped at 1 MiB).
+func (c *Client) DownloadBlob(blobID, name string) ([]byte, error) {
+	var target string
+	if c.downloadURLTemplate != "" {
+		r := strings.NewReplacer(
+			"{accountId}", percentEncodeURIComponent(c.AccountID),
+			"{blobId}", percentEncodeURIComponent(blobID),
+			"{name}", percentEncodeURIComponent(name),
+			"{type}", percentEncodeURIComponent("application/sieve"),
+		)
+		target = r.Replace(c.downloadURLTemplate)
+		if err := validateUploadURL(target); err != nil {
+			return nil, fmt.Errorf("download url: %w", err)
+		}
+		var err error
+		if target, err = c.RewriteAdvertisedURL(target); err != nil {
+			return nil, err
+		}
+	} else {
+		parsed, err := url.Parse(c.URL)
+		if err != nil {
+			return nil, fmt.Errorf("parse jmap url: %w", err)
+		}
+		parsed.Path = strings.TrimRight(parsed.Path, "/") + "/download/" + url.PathEscape(c.AccountID) + "/" + url.PathEscape(blobID) + "/" + url.PathEscape(name)
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		target = parsed.String()
+	}
+	httpReq, err := http.NewRequest("GET", target, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create blob download request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.Token)
+	dl := *c.http
+	dl.CheckRedirect = sameOriginRedirectOnly
+	resp, err := dl.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("blob download request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read blob download: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("blob download returned status %d", resp.StatusCode)
+	}
+	return body, nil
 }
 
 func (c *Client) uploadURL() (string, error) {

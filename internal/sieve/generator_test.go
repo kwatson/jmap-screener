@@ -8,7 +8,7 @@ import (
 )
 
 func TestGenerate_EmptyRoutes(t *testing.T) {
-	output := Generate(nil, "INBOX.Screener", nil)
+	output := Generate(nil, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `require ["fileinto"];`) {
 		t.Error("output missing require line")
@@ -34,7 +34,7 @@ func TestGenerate_SingleRoute(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: "sender@x.com", TargetMailbox: "Folder", TargetPath: "INBOX.Folder"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `require ["fileinto"];`) {
 		t.Error("output missing require line")
@@ -59,7 +59,7 @@ func TestGenerate_MultipleRoutes(t *testing.T) {
 		{SenderEmail: "bob@x.com", TargetMailbox: "Bob", TargetPath: "INBOX.Bob"},
 		{SenderEmail: "carol@x.com", TargetMailbox: "Carol", TargetPath: "INBOX.Carol"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `if address :is ["from", "sender"] "alice@x.com" { fileinto "INBOX.Alice"; stop; }`) {
 		t.Error("output missing alice rule")
@@ -86,7 +86,7 @@ func TestGenerate_BackslashEscaping(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: `bob\smith@x.com`, TargetMailbox: "Test", TargetPath: "INBOX.Test"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `bob\\smith@x.com`) {
 		t.Errorf("backslash not escaped in output: %s", output)
@@ -100,7 +100,7 @@ func TestGenerate_DoubleQuoteEscaping(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: `bob"smith@x.com`, TargetMailbox: "Test", TargetPath: "INBOX.Test"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `bob\"smith@x.com`) {
 		t.Errorf("double quote not escaped in output: %s", output)
@@ -111,7 +111,7 @@ func TestGenerate_BothEscaping(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: `bob\"s@x.com`, TargetMailbox: "Test", TargetPath: "INBOX.Test"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `bob\\\"s@x.com`) {
 		t.Errorf("both chars not escaped in output: %s", output)
@@ -122,7 +122,7 @@ func TestGenerate_TargetPathEscaping(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: "sender@x.com", TargetMailbox: `Test"Folder`, TargetPath: `INBOX.Test"Folder`},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, `fileinto "INBOX.Test\"Folder"`) {
 		t.Errorf("target path quote not escaped: %s", output)
@@ -134,7 +134,7 @@ func TestGenerate_StopAfterFileinto(t *testing.T) {
 		{SenderEmail: "a@x.com", TargetMailbox: "A", TargetPath: "INBOX.A"},
 		{SenderEmail: "b@x.com", TargetMailbox: "B", TargetPath: "INBOX.B"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	ruleLines := 0
 	for _, line := range strings.Split(output, "\n") {
@@ -148,7 +148,7 @@ func TestGenerate_StopAfterFileinto(t *testing.T) {
 }
 
 func TestGenerate_NoStopAfterDefault(t *testing.T) {
-	output := Generate(nil, "INBOX.Screener", nil)
+	output := Generate(nil, "INBOX.Screener", nil, false)
 
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
@@ -164,7 +164,7 @@ func TestGenerate_UTF8Sender(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: "üser@münchen.de", TargetMailbox: "Test", TargetPath: "INBOX.Test"},
 	}
-	output := Generate(routes, "INBOX.Screener", nil)
+	output := Generate(routes, "INBOX.Screener", nil, false)
 
 	if !strings.Contains(output, "üser@münchen.de") {
 		t.Error("UTF-8 sender not preserved in output")
@@ -175,7 +175,7 @@ func TestGenerate_CustomScreenerPath(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: "a@x.com", TargetMailbox: "A", TargetPath: "INBOX.A"},
 	}
-	output := Generate(routes, "INBOX.Review", nil)
+	output := Generate(routes, "INBOX.Review", nil, false)
 
 	if !strings.Contains(output, `fileinto "INBOX.Review";`) {
 		t.Error("custom screener path not used in default rule")
@@ -189,7 +189,7 @@ func TestGenerate_SpamRuleAfterKnownRoutesBeforeDefault(t *testing.T) {
 	routes := []Route{
 		{SenderEmail: "sender@x.com", TargetMailbox: "Folder", TargetPath: "INBOX.Folder"},
 	}
-	output := Generate(routes, "INBOX.Screener", &SpamRule{JunkPath: "Junk Mail", Threshold: 5})
+	output := Generate(routes, "INBOX.Screener", &SpamRule{JunkPath: "Junk Mail", Threshold: 5}, false)
 
 	if !strings.Contains(output, `require ["fileinto", "spamtest", "relational", "comparator-i;ascii-numeric"];`) {
 		t.Error("output missing spamtest requirements")
@@ -208,7 +208,7 @@ func TestGenerate_SpamRuleAfterKnownRoutesBeforeDefault(t *testing.T) {
 }
 
 func TestGenerate_SpamRuleEscapesJunkPath(t *testing.T) {
-	output := Generate(nil, "INBOX.Screener", &SpamRule{JunkPath: `Junk "Maybe"`, Threshold: 7})
+	output := Generate(nil, "INBOX.Screener", &SpamRule{JunkPath: `Junk "Maybe"`, Threshold: 7}, false)
 
 	if !strings.Contains(output, `"7" { fileinto "Junk \"Maybe\""; stop; }`) {
 		t.Errorf("junk path not escaped: %s", output)
@@ -256,5 +256,41 @@ func TestBuildSievePath(t *testing.T) {
 				t.Errorf("BuildSievePath(%q) = %q, want %q", tc.input, got, tc.expected)
 			}
 		})
+	}
+}
+
+func TestGenerateIncludeManaged(t *testing.T) {
+	routes := []Route{{SenderEmail: "a@b.c", TargetMailbox: "Family", TargetPath: "Family"}}
+	for _, spam := range []*SpamRule{nil, {JunkPath: "Junk", Threshold: 5}} {
+		out := Generate(routes, "Screener", spam, true)
+		if !strings.Contains(out, `"fileinto", "include"`) {
+			t.Errorf("require missing include:\n%s", out)
+		}
+		inc := strings.Index(out, `include "managed";`)
+		route := strings.Index(out, `if address`)
+		if inc < 0 || route < 0 || inc > route {
+			t.Errorf("include must precede first route:\n%s", out)
+		}
+		if spam != nil && inc > strings.Index(out, "spamtest :value") {
+			t.Errorf("include must precede spam rule")
+		}
+		if !strings.Contains(out, `fileinto "Family"`) {
+			t.Errorf("route escaping/content changed:\n%s", out)
+		}
+	}
+	// no routes: include precedes catch-all
+	out := Generate(nil, "Screener", nil, true)
+	if strings.Index(out, `include "managed";`) > strings.Index(out, `fileinto "Screener"`) {
+		t.Errorf("include must precede catch-all")
+	}
+}
+
+func TestGenerateWithoutIncludeManaged(t *testing.T) {
+	out := Generate(nil, "Screener", nil, false)
+	if strings.Contains(out, "include") {
+		t.Errorf("unexpected include:\n%s", out)
+	}
+	if !strings.HasPrefix(out, `require ["fileinto"];`) {
+		t.Errorf("unexpected require:\n%s", out)
 	}
 }

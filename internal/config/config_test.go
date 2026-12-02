@@ -601,5 +601,42 @@ func cleanScreenerEnv(t *testing.T) {
 	t.Setenv("SCREENER_MONITOR_SCREENER_MAILBOX", "")
 	t.Setenv("SCREENER_MONITOR_JUNK_MAILBOX", "")
 	t.Setenv("SCREENER_MONITOR_SPAM_SCORE_THRESHOLD", "")
+	t.Setenv("SCREENER_MONITOR_INCLUDE_MANAGED", "")
 	t.Setenv("SCREENER_LOGGING_LEVEL", "")
+}
+
+func TestLoad_IncludeManaged(t *testing.T) {
+	base := "[jmap]\nurl = \"https://example.com/api\"\ntoken = \"t\"\n[monitor]\n"
+	tests := []struct {
+		name, toml, env, want string
+		wantErr               bool
+	}{
+		{"default", "", "", "auto", false},
+		{"empty", `include_managed = ""`, "", "auto", false},
+		{"off", `include_managed = "off"`, "", "off", false},
+		{"case", `include_managed = "OFF"`, "", "off", false},
+		{"env", `include_managed = "auto"`, "off", "off", false},
+		{"invalid", `include_managed = "always"`, "", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cleanScreenerEnv(t)
+			if tt.env != "" {
+				t.Setenv("SCREENER_MONITOR_INCLUDE_MANAGED", tt.env)
+			}
+			cfg, err := Load(writeTempTOML(t, base+tt.toml+"\n"))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Monitor.IncludeManaged != tt.want {
+				t.Fatalf("got %q want %q", cfg.Monitor.IncludeManaged, tt.want)
+			}
+		})
+	}
 }

@@ -47,6 +47,8 @@ type MonitorConfig struct {
 	JunkMailbox        string   `toml:"junk_mailbox"`
 	SpamScoreThreshold int      `toml:"spam_score_threshold"`
 	ExcludedSenders    []string `toml:"excluded_senders"`
+	// IncludeManaged is "auto" (default) or "off".
+	IncludeManaged string `toml:"include_managed"`
 }
 
 type RescueConfig struct {
@@ -82,6 +84,7 @@ func LoadWithOptions(path string, explicit bool) (*Config, error) {
 			JunkMailbox:        "Junk Mail",
 			SpamScoreThreshold: 5,
 			ExcludedSenders:    []string{"mailer-daemon@", "postmaster@"},
+			IncludeManaged:     "auto",
 		},
 		Rescue: RescueConfig{
 			Enabled:   false,
@@ -142,6 +145,9 @@ func LoadWithOptions(path string, explicit bool) (*Config, error) {
 		}
 		cfg.Monitor.SpamScoreThreshold = threshold
 	}
+	if v := os.Getenv("SCREENER_MONITOR_INCLUDE_MANAGED"); v != "" {
+		cfg.Monitor.IncludeManaged = v
+	}
 	if v := os.Getenv("SCREENER_LOGGING_LEVEL"); v != "" {
 		cfg.Logging.Level = v
 	}
@@ -160,6 +166,14 @@ func LoadWithOptions(path string, explicit bool) (*Config, error) {
 	}
 	if cfg.Monitor.SpamScoreThreshold <= 0 {
 		return nil, fmt.Errorf("monitor.spam_score_threshold must be positive")
+	}
+	cfg.Monitor.IncludeManaged = strings.ToLower(strings.TrimSpace(cfg.Monitor.IncludeManaged))
+	switch cfg.Monitor.IncludeManaged {
+	case "":
+		cfg.Monitor.IncludeManaged = "auto"
+	case "auto", "off":
+	default:
+		return nil, fmt.Errorf("monitor.include_managed must be one of auto, off")
 	}
 	if cfg.Health.Port <= 0 {
 		return nil, fmt.Errorf("health.port must be positive")

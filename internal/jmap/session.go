@@ -18,6 +18,45 @@ type Session struct {
 	Capabilities    map[string]json.RawMessage `json:"capabilities"`
 	PrimaryAccounts map[string]string          `json:"primaryAccounts"`
 	UploadURL       string                     `json:"uploadUrl"`
+	DownloadURL     string                     `json:"downloadUrl"`
+	Accounts        map[string]SessionAccount  `json:"accounts"`
+}
+
+// SessionAccount is the per-account part of the JMAP session resource.
+type SessionAccount struct {
+	AccountCapabilities map[string]json.RawMessage `json:"accountCapabilities"`
+}
+
+type sieveCapability struct {
+	SieveExtensions []string `json:"sieveExtensions"`
+}
+
+// SieveExtensions returns the Sieve extensions the server advertises. Per RFC 9661
+// they live in the account-level capability; the session-level capability is used
+// as a fallback. The bool is false when no sieve capability could be read.
+func (s *Session) SieveExtensions(accountID string) ([]string, bool) {
+	if s == nil {
+		return nil, false
+	}
+	var raws []json.RawMessage
+	if acct, ok := s.Accounts[accountID]; ok {
+		if raw, ok := acct.AccountCapabilities[CapSieve]; ok {
+			raws = append(raws, raw)
+		}
+	}
+	if raw, ok := s.Capabilities[CapSieve]; ok {
+		raws = append(raws, raw)
+	}
+	for _, raw := range raws {
+		var capability sieveCapability
+		if err := json.Unmarshal(raw, &capability); err != nil {
+			continue
+		}
+		if len(capability.SieveExtensions) > 0 {
+			return capability.SieveExtensions, true
+		}
+	}
+	return nil, false
 }
 
 type WebSocketCapability struct {

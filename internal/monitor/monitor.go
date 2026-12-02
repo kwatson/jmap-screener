@@ -27,10 +27,16 @@ const (
 	stateKey                   = "jmap_state"
 	sieveDirtyKey              = "sieve_dirty"
 	lastSieveErrorKey          = "last_sieve_error"
+	sieveIncludesManagedKey    = "sieve_includes_managed"
+	managedScriptName          = "managed"
 	maxChanges                 = 500
 	scriptName                 = "screener"
 	unverifiedPushPollInterval = 30 * time.Second
 )
+
+// includeRejected is set (in-process only) when the server rejected a script that
+// includes "managed", so we stop retrying the include until restart.
+var includeRejected atomic.Bool
 
 // Run starts the main monitor loop.
 func Run(cfg *config.Config) error {
@@ -115,7 +121,7 @@ func Run(cfg *config.Config) error {
 	state := savedState
 
 	// Startup: regenerate Sieve script from DB
-	if err := uploadSieveScript(client, database, resolved, cfg.Monitor.SpamScoreThreshold); err != nil {
+	if err := uploadSieveScript(client, database, resolved, cfg.Monitor.SpamScoreThreshold, cfg.Monitor.IncludeManaged); err != nil {
 		slog.Error("startup sieve upload failed", "error", err)
 		_ = database.SetBoolState(sieveDirtyKey, true)
 		_ = database.SetState(lastSieveErrorKey, err.Error())
@@ -212,6 +218,10 @@ func discoverSessionForStartup(client *jmap.Client, configuredAccountID string) 
 			slog.Warn("jmap session primary mail account differs from configured account_id", "configured_account_id", configuredAccountID, "discovered_account_id", discovered)
 		}
 	}
+	if exts, ok := session.SieveExtensions(client.AccountID); ok {
+		client.SetSieveExtensions(exts)
+	}
+	client.SetDownloadURLTemplate(session.DownloadURL)
 	if session.UploadURL != "" {
 		if err := client.SetUploadURLTemplate(session.UploadURL); err != nil {
 			slog.Warn("jmap session uploadUrl invalid", "error", err)
@@ -400,8 +410,12 @@ func runMonitorCycle(cfg *config.Config, client *jmap.Client, database *db.DB, r
 	if err != nil {
 		slog.Error("load sieve dirty state", "error", err)
 	}
-	if needsReload || dirty {
-		if err := uploadSieveScript(client, database, resolved, cfg.Monitor.SpamScoreThreshold); err != nil {
+	healReason := sieveSelfHealReason(client, database, cfg.Monitor.IncludeManaged)
+	if healReason != "" {
+		slog.Info("sieve script needs reload", "reason", healReason)
+	}
+	if needsReload || dirty || healReason != "" {
+		if err := uploadSieveScript(client, database, resolved, cfg.Monitor.SpamScoreThreshold, cfg.Monitor.IncludeManaged); err != nil {
 			slog.Error("sieve script update failed", "error", err)
 			_ = database.SetBoolState(sieveDirtyKey, true)
 			_ = database.SetState(lastSieveErrorKey, err.Error())
@@ -444,7 +458,68 @@ func startHealthServer(port int) (*atomic.Bool, error) {
 	return &healthy, nil
 }
 
-func uploadSieveScript(client *jmap.Client, database *db.DB, resolved *ResolvedMailboxes, spamScoreThreshold int) error {
+// findScript returns the script with the given name (case-insensitive), if any.
+func findScript(scripts []jmap.SieveScript, name string) (jmap.SieveScript, bool) {
+	for _, sc := range scripts {
+		if strings.EqualFold(sc.Name, name) {
+			return sc, true
+		}
+	}
+	return jmap.SieveScript{}, false
+}
+
+// wantIncludeManaged decides whether our script should include Stalwart's managed script.
+func wantIncludeManaged(client *jmap.Client, mode string, scripts []jmap.SieveScript) bool {
+	if strings.EqualFold(mode, "off") || includeRejected.Load() || !client.SupportsSieveExtension("include") {
+		return false
+	}
+	_, ok := findScript(scripts, managedScriptName)
+	return ok
+}
+
+// sieveSelfHealReason returns why the Sieve script should be re-uploaded, or "" if it is healthy.
+func sieveSelfHealReason(client *jmap.Client, database *db.DB, mode string) string {
+	scripts, err := client.GetSieveScripts()
+	if err != nil {
+		slog.Warn("sieve self-heal check failed", "error", err)
+		return ""
+	}
+	if sc, ok := findScript(scripts, scriptName); !ok {
+		return "screener script is missing"
+	} else if !sc.IsActive {
+		return "screener script is not active"
+	}
+	persisted, err := database.GetBoolState(sieveIncludesManagedKey)
+	if err != nil {
+		slog.Warn("load sieve include state", "error", err)
+		return ""
+	}
+	if want := wantIncludeManaged(client, mode, scripts); want != persisted {
+		if want {
+			return "managed script is present, adding include"
+		}
+		return "script includes managed but it should not (removed, unsupported, or disabled)"
+	}
+	return ""
+}
+
+// warnManagedMissingStops logs rules in the managed script that file mail without stopping.
+func warnManagedMissingStops(client *jmap.Client, managed jmap.SieveScript) {
+	if managed.BlobID == "" {
+		return
+	}
+	data, err := client.DownloadBlob(managed.BlobID, "managed.sieve")
+	if err != nil {
+		slog.Warn("could not fetch managed script to check mail rules", "error", err)
+		return
+	}
+	for _, name := range sieve.MissingStopRules(string(data)) {
+		slog.Warn("mail rule files or redirects mail without stopping; matching mail may be filed twice by the screener. Enable \"stop processing more rules\" on it",
+			"rule", name)
+	}
+}
+
+func uploadSieveScript(client *jmap.Client, database *db.DB, resolved *ResolvedMailboxes, spamScoreThreshold int, includeMode string) error {
 	routes, err := database.GetAllRoutes()
 	if err != nil {
 		return fmt.Errorf("get routes: %w", err)
@@ -468,30 +543,64 @@ func uploadSieveScript(client *jmap.Client, database *db.DB, resolved *ResolvedM
 	if resolved.Junk != nil {
 		spamRule = &sieve.SpamRule{JunkPath: resolved.Junk.SievePath, Threshold: spamScoreThreshold}
 	}
-	script := sieve.Generate(sieveRoutes, resolved.ScreenerPath, spamRule)
+	generate := func(include bool) string {
+		return sieve.Generate(sieveRoutes, resolved.ScreenerPath, spamRule, include)
+	}
 
-	// Check if screener script already exists
 	scripts, err := client.GetSieveScripts()
 	if err != nil {
 		slog.Warn("sieve/get failed, attempting create", "error", err)
+		if err := client.CreateSieveScript(scriptName, generate(false), true); err != nil {
+			return err
+		}
+		persistIncludesManaged(database, false)
+		return nil
+	}
+
+	existing, hasExisting := findScript(scripts, scriptName)
+	push := func(script string) error {
+		if hasExisting {
+			slog.Info("updating sieve script", "routes", len(routes))
+			return client.UpdateSieveScript(existing.ID, script, true)
+		}
+		slog.Info("creating sieve script", "routes", len(routes))
 		return client.CreateSieveScript(scriptName, script, true)
 	}
 
-	var existingID string
-	for _, s := range scripts {
-		if s.Name == scriptName {
-			existingID = s.ID
-			break
+	include := wantIncludeManaged(client, includeMode, scripts)
+	if include {
+		if managed, ok := findScript(scripts, managedScriptName); ok {
+			warnManagedMissingStops(client, managed)
 		}
+		err := push(generate(true))
+		if err == nil {
+			persistIncludesManaged(database, true)
+			return nil
+		}
+		var authErr *jmap.AuthError
+		if errors.As(err, &authErr) {
+			return err
+		}
+		slog.Warn("sieve upload with include of managed failed, retrying without it", "error", err)
+		if retryErr := push(generate(false)); retryErr != nil {
+			return retryErr
+		}
+		includeRejected.Store(true)
+		persistIncludesManaged(database, false)
+		return nil
 	}
 
-	if existingID != "" {
-		slog.Info("updating sieve script", "routes", len(routes))
-		return client.UpdateSieveScript(existingID, script, true)
+	if err := push(generate(false)); err != nil {
+		return err
 	}
+	persistIncludesManaged(database, false)
+	return nil
+}
 
-	slog.Info("creating sieve script", "routes", len(routes))
-	return client.CreateSieveScript(scriptName, script, true)
+func persistIncludesManaged(database *db.DB, v bool) {
+	if err := database.SetBoolState(sieveIncludesManagedKey, v); err != nil {
+		slog.Error("save sieve include state", "error", err)
+	}
 }
 
 func saveState(database *db.DB, state string) error {
