@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.0 - 2026-12-02
+
+- Added coexistence with Stalwart 1.2's `managed` Sieve script: when the server supports `include` and a `managed` script exists, the generated script includes it at the top so mail rules, blocked/safe senders and vacation keep working and Stalwart no longer deactivates the screener script. Controlled by the new `monitor.include_managed` setting (`auto` by default, or `off`).
+- The daemon now checks the screener script every poll and re-uploads it if it is missing, inactive, or its `managed` include is out of date.
+- Log a warning for `managed` mail rules that move, redirect, discard or reject mail without "stop processing more rules", since matching mail would also be handled by the screener.
+
 ## v0.2.1 - 2026-10-12
 
 - Fixed sender routing to newly created folders by refreshing mailbox metadata before learning moves and preserving failed refreshes for retry.
