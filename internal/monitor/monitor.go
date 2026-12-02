@@ -514,7 +514,7 @@ func warnManagedMissingStops(client *jmap.Client, managed jmap.SieveScript) {
 		return
 	}
 	for _, name := range sieve.MissingStopRules(string(data)) {
-		slog.Warn("mail rule files or redirects mail without stopping; matching mail may be filed twice by the screener. Enable \"stop processing more rules\" on it",
+		slog.Warn("mail rule acts on mail without stopping; matching mail falls through to the screener and may be filed twice, or delivered despite a discard/reject. Enable \"stop processing more rules\" on it",
 			"rule", name)
 	}
 }
@@ -585,7 +585,12 @@ func uploadSieveScript(client *jmap.Client, database *db.DB, resolved *ResolvedM
 		if retryErr := push(generate(false)); retryErr != nil {
 			return retryErr
 		}
-		includeRejected.Store(true)
+		// Only an explicit server rejection disables the include; transient
+		// failures are retried by the next poll's self-heal.
+		var setErr *jmap.SieveSetError
+		if errors.As(err, &setErr) {
+			includeRejected.Store(true)
+		}
 		persistIncludesManaged(database, false)
 		return nil
 	}

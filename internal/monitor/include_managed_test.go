@@ -3,8 +3,10 @@
 package monitor
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,20 +20,23 @@ import (
 )
 
 type managedHarness struct {
-	t              *testing.T
-	mu             sync.Mutex
-	exists         bool // screener script exists
-	active         bool // screener script active
-	managed        bool // managed script exists
-	reject         bool // reject uploads that include managed
-	managedContent string
-	uploads        []string
-	client         *jmap.Client
-	cfg            *config.Config
-	db             *db.DB
-	resolved       *ResolvedMailboxes
-	healthy        atomic.Bool
-	state          string
+	t                     *testing.T
+	mu                    sync.Mutex
+	exists                bool // screener script exists
+	active                bool // screener script active
+	managed               bool // managed script exists
+	reject                bool // reject uploads that include managed
+	managedContent        string
+	lastBlobHasInclude    bool
+	failNextIncludeUpload bool
+	downloads             int
+	uploads               []string
+	client                *jmap.Client
+	cfg                   *config.Config
+	db                    *db.DB
+	resolved              *ResolvedMailboxes
+	healthy               atomic.Bool
+	state                 string
 }
 
 func newManagedHarness(t *testing.T, mode string, exts []string) *managedHarness {
@@ -59,14 +64,17 @@ func (h *managedHarness) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/upload/"):
 		body, _ := io.ReadAll(r.Body)
-		if h.reject && strings.Contains(string(body), `include "managed"`) {
-			http.Error(w, "include not allowed", 400)
+		if h.failNextIncludeUpload && strings.Contains(string(body), `include "managed"`) {
+			h.failNextIncludeUpload = false
+			http.Error(w, "unavailable", 503)
 			return
 		}
+		h.lastBlobHasInclude = strings.Contains(string(body), `include "managed"`)
 		h.uploads = append(h.uploads, string(body))
 		_ = json.NewEncoder(w).Encode(map[string]string{"blobId": "blob1"})
 		return
 	case strings.HasPrefix(r.URL.Path, "/download/"):
+		h.downloads++
 		_, _ = w.Write([]byte(h.managedContent))
 		return
 	}
@@ -90,6 +98,24 @@ func (h *managedHarness) serve(w http.ResponseWriter, r *http.Request) {
 		writeMonitorJMAP(w, method, map[string]interface{}{"list": list})
 	case "SieveScript/set":
 		res := map[string]interface{}{}
+		if h.reject && h.lastBlobHasInclude {
+			rejected := map[string]interface{}{}
+			for _, k := range []string{"create", "update"} {
+				if m, ok := args[k].(map[string]interface{}); ok {
+					for id := range m {
+						rejected[id] = map[string]string{"type": "invalidSieve", "description": "include not allowed"}
+					}
+					res["notCreated"], res["notUpdated"] = rejected, rejected
+					if k == "create" {
+						delete(res, "notUpdated")
+					} else {
+						delete(res, "notCreated")
+					}
+				}
+			}
+			writeMonitorJMAP(w, method, res)
+			return
+		}
 		if create, ok := args["create"].(map[string]interface{}); ok {
 			created := map[string]interface{}{}
 			for k := range create {
@@ -208,7 +234,7 @@ func TestIncludeRejectedRetriesWithoutAndStops(t *testing.T) {
 	h := newManagedHarness(t, "auto", includeExts)
 	h.managed, h.reject = true, true
 	h.cycle()
-	if h.uploadCount() != 1 || strings.Contains(h.lastUpload(), "include") || h.persisted() {
+	if h.uploadCount() != 2 || strings.Contains(h.lastUpload(), "include") || h.persisted() {
 		t.Fatalf("fallback: uploads=%d script=%s", h.uploadCount(), h.lastUpload())
 	}
 	if !includeRejected.Load() {
@@ -216,17 +242,43 @@ func TestIncludeRejectedRetriesWithoutAndStops(t *testing.T) {
 	}
 	h.cycle()
 	h.cycle()
-	if h.uploadCount() != 1 {
+	if h.uploadCount() != 2 {
 		t.Fatalf("include retried after rejection, uploads=%d", h.uploadCount())
 	}
 }
 
+func TestIncludeTransientFailureFallsBackThenRetries(t *testing.T) {
+	h := newManagedHarness(t, "auto", includeExts)
+	h.managed, h.failNextIncludeUpload = true, true
+	h.cycle()
+	if h.uploadCount() != 1 || strings.Contains(h.lastUpload(), "include") || h.persisted() {
+		t.Fatalf("fallback: uploads=%d", h.uploadCount())
+	}
+	if includeRejected.Load() {
+		t.Fatal("transient failure must not mark include rejected")
+	}
+	h.cycle()
+	if h.uploadCount() != 2 || !strings.Contains(h.lastUpload(), `include "managed";`) || !h.persisted() {
+		t.Fatalf("retry: uploads=%d persisted=%v", h.uploadCount(), h.persisted())
+	}
+}
+
 func TestManagedMissingStopWarningDoesNotBlockUpload(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
 	h := newManagedHarness(t, "auto", includeExts)
 	h.managed = true
 	h.managedContent = "set \"rule\" \"1 42 0 0 Newsletters\";\nif address :is \"from\" \"a@b.c\" {\n fileinto \"x\";\n}\n"
 	h.cycle()
 	if h.uploadCount() != 1 || !strings.Contains(h.lastUpload(), `include "managed";`) {
 		t.Fatalf("uploads=%d", h.uploadCount())
+	}
+	if h.downloads == 0 {
+		t.Fatal("managed blob was not downloaded")
+	}
+	if !strings.Contains(buf.String(), "Newsletters") {
+		t.Fatalf("warning did not name rule: %s", buf.String())
 	}
 }

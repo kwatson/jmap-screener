@@ -507,6 +507,15 @@ func (c *Client) uploadURL() (string, error) {
 	return parsed.String(), nil
 }
 
+// SieveSetError is returned when the server explicitly rejects a SieveScript/set entry.
+type SieveSetError struct {
+	Op, Key, Type, Description string
+}
+
+func (e *SieveSetError) Error() string {
+	return fmt.Sprintf("sieve script %s rejected for %s: %s - %s", e.Op, e.Key, e.Type, e.Description)
+}
+
 func (c *Client) sieveSetRequest(req *Request, id string, create bool) error {
 	resp, err := c.do(req)
 	if err != nil {
@@ -517,10 +526,10 @@ func (c *Client) sieveSetRequest(req *Request, id string, create bool) error {
 		return err
 	}
 	for key, setErr := range result.NotCreated {
-		return fmt.Errorf("sieve script create rejected for %s: %s - %s", key, setErr.Type, setErr.Description)
+		return &SieveSetError{Op: "create", Key: key, Type: setErr.Type, Description: setErr.Description}
 	}
 	for key, setErr := range result.NotUpdated {
-		return fmt.Errorf("sieve script update rejected for %s: %s - %s", key, setErr.Type, setErr.Description)
+		return &SieveSetError{Op: "update", Key: key, Type: setErr.Type, Description: setErr.Description}
 	}
 	if create {
 		if _, ok := result.Created[id]; !ok {

@@ -9,12 +9,12 @@ import (
 
 var (
 	quotedStringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	fileRedirectRE = regexp.MustCompile(`\b(fileinto|redirect)\b`)
+	fileRedirectRE = regexp.MustCompile(`\b(fileinto|redirect|discard|reject|ereject)\b`)
 	stopRE         = regexp.MustCompile(`\bstop\s*;`)
 )
 
 // MissingStopRules inspects the content of Stalwart's "managed" script and returns
-// the names of rule sections that file or redirect mail but never stop. Such rules
+// the names of rule sections that file, redirect, discard or reject mail but never stop. Such rules
 // let matching mail fall through to the screener routes and may be filed twice.
 // The sender-list and vacation sections are ignored.
 func MissingStopRules(content string) []string {

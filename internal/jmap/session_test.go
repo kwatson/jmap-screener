@@ -404,9 +404,15 @@ func TestSessionSieveExtensions(t *testing.T) {
 }
 
 func TestClientDownloadBlob(t *testing.T) {
-	var gotPath string
+	var gotPath, gotAuth string
+	big := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		if big {
+			_, _ = w.Write(make([]byte, 2<<20))
+			return
+		}
 		_, _ = w.Write([]byte("hello"))
 	}))
 	defer srv.Close()
@@ -415,6 +421,14 @@ func TestClientDownloadBlob(t *testing.T) {
 	if err != nil || string(b) != "hello" || gotPath != "/jmap/download/a1/b1/managed.sieve" {
 		t.Fatalf("fallback: %q %v %s", b, err, gotPath)
 	}
+	if gotAuth != "Bearer t" {
+		t.Fatalf("auth header %q", gotAuth)
+	}
+	big = true
+	if b, err := c.DownloadBlob("b3", "n"); err != nil || len(b) != 1<<20 {
+		t.Fatalf("cap: len=%d err=%v", len(b), err)
+	}
+	big = false
 	c.SetDownloadURLTemplate(srv.URL + "/dl/{accountId}/{blobId}/{name}")
 	if _, err := c.DownloadBlob("b2", "n"); err != nil || gotPath != "/dl/a1/b2/n" {
 		t.Fatalf("template: %v %s", err, gotPath)
