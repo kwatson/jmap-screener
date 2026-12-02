@@ -269,8 +269,9 @@ or inactive.
 - Tick "stop processing more rules" on rules that move mail. Without it, a matching
   message is filed by the rule and then again by the screener, leaving two copies.
   The daemon logs a warning naming any such rule.
-- Blocked senders and the Junk button can file a known sender's mail into Junk.
-  Enable `rescue.enabled = true` so the daemon moves those messages back.
+- If `rescue.enabled = true`, blocking a known sender (block list or Junk button)
+  won't stick: rescue moves their mail back out of Junk. Also move one of their
+  messages into Screener to remove the learned route.
 
 ## Architecture
 
